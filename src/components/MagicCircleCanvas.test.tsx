@@ -55,6 +55,7 @@ const defaultMockReturn: UseMagicCircleReturn = {
   onPointerDown: vi.fn(),
   onPointerMove: vi.fn(),
   onPointerUp: vi.fn(),
+  onPointerCancel: vi.fn(),
   drawLogs: [],
   savedMagicData: null,
   isReplaying: false,

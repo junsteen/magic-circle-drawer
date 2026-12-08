@@ -84,11 +84,13 @@ export interface UseMagicCircleReturn {
   /** ランクに対応する色を取得する関数 */
   getRankColor: (rank: string) => string;
   /** ポインターダウンイベントハンドラー */
-  onPointerDown: (e: React.PointerEvent) => void;
+  onPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   /** ポインタームーブイベントハンドラー */
-  onPointerMove: (e: React.PointerEvent) => void;
+  onPointerMove: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   /** ポインタアップイベントハンドラー */
-  onPointerUp: (e?: React.PointerEvent) => void;
+  onPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => void;
+  /** キャンセルまたは予期しないキャプチャ喪失を処理 */
+  onPointerCancel: (e: React.PointerEvent<HTMLCanvasElement>) => void;
   // リプレイ関連
   /** 描画ログ（リプレイ用） */
   drawLogs: DrawStroke[];
@@ -171,6 +173,7 @@ export function useMagicCircle(
 
   // stale closure回避用ref: React再レンダリング前にポインターイベントで参照するため
   const isDrawingRef = useRef(false);
+  const drawingPointerRef = useRef<number | null>(null);
   const showResultRef = useRef(false);
   // handleEvaluateはこの位置より後で定義されるため、refで前方参照する
   const handleEvaluateRef = useRef<(() => void) | null>(null);
@@ -552,58 +555,6 @@ export function useMagicCircle(
     drawLogRef.current.push({ x: pos.x, y: pos.y, t: elapsed, type: 'move' });
   }, []);
 
-  // ネイティブポインターイベントリスナーをキャンバスに直接アタッチ
-  // (React合成イベントの問題を回避)
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const handlePointerDown = (e: PointerEvent) => {
-      e.preventDefault();
-      canvas.setPointerCapture(e.pointerId);
-      startDrawing(getCanvasPos(e.clientX, e.clientY));
-    };
-
-    const handlePointerMove = (e: PointerEvent) => {
-      if (isDrawingRef.current) {
-        e.preventDefault();
-        draw(getCanvasPos(e.clientX, e.clientY));
-      }
-    };
-
-    const handlePointerUp = (e: PointerEvent) => {
-      if (isDrawingRef.current) {
-        e.preventDefault();
-        // pointerleave の二重発火を防ぐため ref を先に false にする
-        isDrawingRef.current = false;
-        setIsDrawing(false);
-        const elapsed = performance.now() - strokeStartTimeRef.current;
-        const lastPoint = drawLogRef.current[drawLogRef.current.length - 1];
-        if (lastPoint) {
-          drawLogRef.current.push({ x: lastPoint.x, y: lastPoint.y, t: elapsed, type: 'end' });
-        }
-        const strokeToSave = [...drawLogRef.current];
-        setDrawLogs((prev) => [...prev, strokeToSave]);
-        drawLogRef.current = [];
-        setUserPath([]);
-        setDebugMsg('描画完了。スコア判定しますか？');
-        canvas.releasePointerCapture(e.pointerId);
-      }
-    };
-
-    canvas.addEventListener('pointerdown', handlePointerDown, true);
-    canvas.addEventListener('pointermove', handlePointerMove, true);
-    canvas.addEventListener('pointerup', handlePointerUp, true);
-    canvas.addEventListener('pointerleave', handlePointerUp, true);
-
-    return () => {
-      canvas.removeEventListener('pointerdown', handlePointerDown, true);
-      canvas.removeEventListener('pointermove', handlePointerMove, true);
-      canvas.removeEventListener('pointerup', handlePointerUp, true);
-      canvas.removeEventListener('pointerleave', handlePointerUp, true);
-    };
-  }, [isDrawing, startDrawing, draw, getCanvasPos]);
-
   useEffect(() => {
     drawLogsRef.current = drawLogs;
     userPathRef.current = userPath;
@@ -712,41 +663,56 @@ export function useMagicCircle(
     };
   }, [showResult, drawLogs, currentPattern, drawTemplate]);
 
-  const onPointerDown = useCallback((e: React.PointerEvent) => {
+  const onPointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0 || drawingPointerRef.current !== null ||
+        showResultRef.current || isReplayingRef.current) return;
     e.stopPropagation();
-    if (canvasRef.current) {
-      canvasRef.current.setPointerCapture(e.pointerId);
-    }
+    e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    drawingPointerRef.current = e.pointerId;
     startDrawing(getCanvasPos(e.clientX, e.clientY));
   }, [startDrawing, getCanvasPos]);
 
-  const onPointerMove = useCallback((e: React.PointerEvent) => {
+  const onPointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (drawingPointerRef.current !== e.pointerId) return;
     e.stopPropagation();
-    if (isDrawingRef.current) draw(getCanvasPos(e.clientX, e.clientY));
+    draw(getCanvasPos(e.clientX, e.clientY));
   }, [draw, getCanvasPos]);
 
-  const onPointerUp = useCallback((e?: React.PointerEvent) => {
-    if (!isDrawingRef.current) return;
+  const finishPointer = useCallback((e: React.PointerEvent<HTMLCanvasElement>, canceled: boolean) => {
+    if (drawingPointerRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    drawingPointerRef.current = null;
     isDrawingRef.current = false;
     setIsDrawing(false);
-    // 描画ログ記録: end イベントでストロークを保存
-    const elapsed = performance.now() - strokeStartTimeRef.current;
-    const lastPoint = drawLogRef.current[drawLogRef.current.length - 1];
-    if (lastPoint) {
-      drawLogRef.current.push({ x: lastPoint.x, y: lastPoint.y, t: elapsed, type: 'end' });
-    }
-    // drawLogRef.current を先にキャプチャしてから clearする
-    // setDrawLogs updater は React バッチ処理で遅延実行されるため、
-    // その時点では drawLogRef.current が既に [] にクリアされている
-    const strokeToSave = [...drawLogRef.current];
+    const strokeToSave = drawLogRef.current;
     drawLogRef.current = [];
-    setDrawLogs((prev) => [...prev, strokeToSave]);
     setUserPath([]);
-    setDebugMsg('描画完了。スコア判定しますか？');
-    if (e && canvasRef.current) {
-      canvasRef.current.releasePointerCapture(e.pointerId);
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (showResultRef.current || isReplayingRef.current) return;
+    if (canceled) {
+      setDebugMsg('描画が中断されました。もう一度なぞれます。');
+      return;
+    }
+    const lastPoint = strokeToSave[strokeToSave.length - 1];
+    if (lastPoint) {
+      const elapsed = performance.now() - strokeStartTimeRef.current;
+      setDrawLogs((prev) => [...prev, [...strokeToSave, {
+        x: lastPoint.x, y: lastPoint.y, t: elapsed, type: 'end',
+      }]]);
+      setDebugMsg('描画完了。スコア判定しますか？');
     }
   }, []);
+
+  const onPointerUp = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    finishPointer(e, false);
+  }, [finishPointer]);
+
+  const onPointerCancel = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    finishPointer(e, true);
+  }, [finishPointer]);
 
   const handleEvaluate = useCallback(() => {
     // タイマー停止とアクティブ状態リセット
@@ -830,6 +796,7 @@ export function useMagicCircle(
   });
 
   const handleReset = useCallback(() => {
+    drawingPointerRef.current = null;
     isDrawingRef.current = false;
     showResultRef.current = false;
     setIsDrawing(false);
@@ -857,6 +824,7 @@ export function useMagicCircle(
     const randomP = generateRandomPattern({ difficulty, canvasSize: CANVAS_SIZE });
     setPatterns((prev) => [...prev, randomP]);
     setCurrentIdx((prev) => prev + 1);
+    drawingPointerRef.current = null;
     isDrawingRef.current = false;
     showResultRef.current = false;
     setIsDrawing(false);
@@ -880,6 +848,7 @@ export function useMagicCircle(
     // Go to previous pattern if available
     if (currentIdx > 0) {
       setCurrentIdx((prev) => prev - 1);
+      drawingPointerRef.current = null;
       isDrawingRef.current = false;
       showResultRef.current = false;
       setIsDrawing(false);
@@ -1040,7 +1009,7 @@ export function useMagicCircle(
     startPoint, patternName, currentIndex: currentIdx, totalPatterns: patterns.length,
     difficulty, difficultyLabel: DIFFICULTY_LABELS[difficulty],
     handleEvaluate, handleReset, handleNext, handlePrevious, changeDifficulty, getRankColor,
-    onPointerDown, onPointerMove, onPointerUp,
+    onPointerDown, onPointerMove, onPointerUp, onPointerCancel,
     drawLogs, savedMagicData, isReplaying, handleReplay, handleSaveData, handleLoadData,
     // 完了追跡
     completionStatus,

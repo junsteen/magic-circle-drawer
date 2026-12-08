@@ -60,7 +60,7 @@ export default function MagicCircleCanvas({
     timeLeft, isActive, showResult, scoreResult,
     debugMsg, setDebugMsg, startPoint, patternName, currentIndex, totalPatterns,
     difficulty, difficultyLabel, handleEvaluate, handleReset, handleNext, handlePrevious, changeDifficulty,
-    getRankColor, onPointerDown, onPointerMove, onPointerUp,
+    getRankColor, onPointerDown, onPointerMove, onPointerUp, onPointerCancel,
     // リプレイ関連
     drawLogs, isReplaying, handleReplay, handleLoadData,
     // 音声検知
@@ -208,7 +208,8 @@ export default function MagicCircleCanvas({
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerLeave={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onLostPointerCapture={onPointerCancel}
         />
 
         {!isDrawing && !showResult && drawLogs.length === 0 && (
