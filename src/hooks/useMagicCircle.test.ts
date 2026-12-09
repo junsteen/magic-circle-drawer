@@ -24,6 +24,17 @@ vi.mock('@/hooks/useVoiceActivation', () => ({
 import { useMagicCircle } from './useMagicCircle';
 import { DIFFICULTY_TIME } from '@/lib/patterns';
 
+const makePointerEvent = (x: number, y: number, pointerId = 1, button = 0) =>
+  ({
+    clientX: x,
+    clientY: y,
+    pointerId,
+    button,
+    currentTarget: document.createElement('canvas'),
+    stopPropagation: vi.fn(),
+    preventDefault: vi.fn(),
+  } as unknown as React.PointerEvent<HTMLCanvasElement>);
+
 describe('useMagicCircle', () => {
   const onScore = vi.fn();
   const onReset = vi.fn();
@@ -152,13 +163,49 @@ describe('useMagicCircle', () => {
   // ─── 2. Canvas状態管理: 描画操作 ─────────────────────────────────────────
 
   describe('onPointerDown / onPointerMove / onPointerUp', () => {
-    const makePointerEvent = (x: number, y: number) =>
-      ({
-        clientX: x,
-        clientY: y,
-        pointerId: 1,
-        stopPropagation: vi.fn(),
-      } as unknown as React.PointerEvent);
+    it('別の指で描画中のストロークを上書き・終了しない', () => {
+      const { result } = renderHook(() => useMagicCircle(onScore, onReset));
+      act(() => { result.current.onPointerDown(makePointerEvent(100, 100, 1)); });
+      act(() => {
+        result.current.onPointerDown(makePointerEvent(200, 200, 2));
+        result.current.onPointerMove(makePointerEvent(210, 210, 2));
+        result.current.onPointerUp(makePointerEvent(210, 210, 2));
+      });
+      expect(result.current.isDrawing).toBe(true);
+      expect(result.current.userPath).toHaveLength(1);
+      expect(result.current.drawLogs).toHaveLength(0);
+      act(() => {
+        result.current.onPointerMove(makePointerEvent(110, 110, 1));
+        result.current.onPointerUp(makePointerEvent(110, 110, 1));
+      });
+      expect(result.current.drawLogs.map((stroke) => stroke.map(({ type }) => type)))
+        .toEqual([['start', 'move', 'end']]);
+    });
+
+    it('キャンセルしたストロークは保存せず、次の指で描き直せる', () => {
+      const { result } = renderHook(() => useMagicCircle(onScore, onReset));
+      act(() => {
+        result.current.onPointerDown(makePointerEvent(100, 100, 1));
+        result.current.onPointerMove(makePointerEvent(110, 110, 1));
+        result.current.onPointerCancel(makePointerEvent(110, 110, 1));
+        result.current.onPointerUp(makePointerEvent(110, 110, 1));
+      });
+      expect(result.current.isDrawing).toBe(false);
+      expect(result.current.userPath).toHaveLength(0);
+      expect(result.current.drawLogs).toHaveLength(0);
+      act(() => {
+        result.current.onPointerDown(makePointerEvent(100, 100, 2));
+        result.current.onPointerUp(makePointerEvent(100, 100, 2));
+      });
+      expect(result.current.drawLogs).toHaveLength(1);
+    });
+
+    it('右クリックでは描画を始めない', () => {
+      const { result } = renderHook(() => useMagicCircle(onScore, onReset));
+      act(() => { result.current.onPointerDown(makePointerEvent(100, 100, 1, 2)); });
+      expect(result.current.isDrawing).toBe(false);
+      expect(result.current.isActive).toBe(false);
+    });
 
     it('onPointerDown で isDrawing が true になる', () => {
       const { result } = renderHook(() => useMagicCircle(onScore, onReset));
@@ -182,7 +229,7 @@ describe('useMagicCircle', () => {
     it('onPointerUp で isDrawing が false になる', () => {
       const { result } = renderHook(() => useMagicCircle(onScore, onReset));
       act(() => { result.current.onPointerDown(makePointerEvent(100, 100)); });
-      act(() => { result.current.onPointerUp(); });
+      act(() => { result.current.onPointerUp(makePointerEvent(0, 0)); });
       expect(result.current.isDrawing).toBe(false);
     });
 
@@ -190,7 +237,7 @@ describe('useMagicCircle', () => {
       const { result } = renderHook(() => useMagicCircle(onScore, onReset));
       act(() => { result.current.onPointerDown(makePointerEvent(100, 100)); });
       act(() => { result.current.onPointerMove(makePointerEvent(110, 110)); });
-      act(() => { result.current.onPointerUp(); });
+      act(() => { result.current.onPointerUp(makePointerEvent(0, 0)); });
       expect(result.current.drawLogs.length).toBe(1);
     });
 
@@ -198,7 +245,7 @@ describe('useMagicCircle', () => {
       const { result } = renderHook(() => useMagicCircle(onScore, onReset));
       act(() => { result.current.onPointerDown(makePointerEvent(100, 100)); });
       act(() => { result.current.onPointerMove(makePointerEvent(120, 120)); });
-      act(() => { result.current.onPointerUp(); });
+      act(() => { result.current.onPointerUp(makePointerEvent(0, 0)); });
       expect(result.current.userPath).toEqual([]);
     });
   });
@@ -274,14 +321,6 @@ describe('useMagicCircle', () => {
   // ─── 2. Canvas状態管理: 描画操作（追加） ──────────────────────────────────
 
   describe('onPointerMove — 非描画中', () => {
-    const makePointerEvent = (x: number, y: number) =>
-      ({
-        clientX: x,
-        clientY: y,
-        pointerId: 1,
-        stopPropagation: vi.fn(),
-      } as unknown as React.PointerEvent);
-
     it('isDrawing=false のとき onPointerMove を呼んでも userPath は空のまま', () => {
       const { result } = renderHook(() => useMagicCircle(onScore, onReset));
       act(() => { result.current.onPointerMove(makePointerEvent(100, 100)); });
@@ -300,31 +339,23 @@ describe('useMagicCircle', () => {
     it('onPointerUp 後に onPointerMove を呼んでも userPath は空のまま', () => {
       const { result } = renderHook(() => useMagicCircle(onScore, onReset));
       act(() => { result.current.onPointerDown(makePointerEvent(100, 100)); });
-      act(() => { result.current.onPointerUp(); });
+      act(() => { result.current.onPointerUp(makePointerEvent(0, 0)); });
       act(() => { result.current.onPointerMove(makePointerEvent(150, 150)); });
       expect(result.current.userPath).toEqual([]);
     });
   });
 
   describe('複数ストローク', () => {
-    const makePointerEvent = (x: number, y: number) =>
-      ({
-        clientX: x,
-        clientY: y,
-        pointerId: 1,
-        stopPropagation: vi.fn(),
-      } as unknown as React.PointerEvent);
-
     it('2 回ストロークすると drawLogs.length が 2 になる', () => {
       const { result } = renderHook(() => useMagicCircle(onScore, onReset));
       // 1 ストローク目
       act(() => { result.current.onPointerDown(makePointerEvent(100, 100)); });
       act(() => { result.current.onPointerMove(makePointerEvent(110, 110)); });
-      act(() => { result.current.onPointerUp(); });
+      act(() => { result.current.onPointerUp(makePointerEvent(0, 0)); });
       // 2 ストローク目
       act(() => { result.current.onPointerDown(makePointerEvent(150, 150)); });
       act(() => { result.current.onPointerMove(makePointerEvent(160, 160)); });
-      act(() => { result.current.onPointerUp(); });
+      act(() => { result.current.onPointerUp(makePointerEvent(0, 0)); });
       expect(result.current.drawLogs.length).toBe(2);
     });
 
@@ -332,7 +363,7 @@ describe('useMagicCircle', () => {
       const { result } = renderHook(() => useMagicCircle(onScore, onReset));
       act(() => { result.current.onPointerDown(makePointerEvent(100, 100)); });
       act(() => { result.current.onPointerMove(makePointerEvent(110, 110)); });
-      act(() => { result.current.onPointerUp(); });
+      act(() => { result.current.onPointerUp(makePointerEvent(0, 0)); });
       act(() => { result.current.handleReset(); });
       expect(result.current.drawLogs).toEqual([]);
     });

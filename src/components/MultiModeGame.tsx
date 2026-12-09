@@ -98,7 +98,7 @@ export default function MultiModeGame({ mode, difficulty, onExit, unlocks, onSwi
     canvasRef, canvasSize,
     timeLeft, isActive, showResult, scoreResult, userPath,
     handleNext, handleReset, handleEvaluate, changeDifficulty,
-    onPointerDown, onPointerMove, onPointerUp,
+    onPointerDown, onPointerMove, onPointerUp, onPointerCancel,
     isReplaying, patternName, getRankColor,
     drawLogs,
   } = useMagicCircle(handleCircleScore, () => {});
@@ -292,7 +292,8 @@ export default function MultiModeGame({ mode, difficulty, onExit, unlocks, onSwi
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerLeave={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onLostPointerCapture={onPointerCancel}
         />
 
         {/* 1枚クリア結果オーバーレイ */}
